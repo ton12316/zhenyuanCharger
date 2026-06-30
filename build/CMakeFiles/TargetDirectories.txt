@@ -1,0 +1,7 @@
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/CMakeFiles/Mini.dir
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/CMakeFiles/edit_cache.dir
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/CMakeFiles/rebuild_cache.dir
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/cmake/stm32cubemx/CMakeFiles/STM32_Drivers.dir
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/cmake/stm32cubemx/CMakeFiles/LwIP.dir
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/cmake/stm32cubemx/CMakeFiles/edit_cache.dir
+/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/cmake/stm32cubemx/CMakeFiles/rebuild_cache.dir
