@@ -118,6 +118,33 @@ typedef struct {
      * @param[out] state 状态数据输出
      */
     void (*get_state)(app_mqtt_state_t *state);
+
+    /**
+     * @brief 设置单路输出
+     * @param[in] addr 通道地址 (0x80-0x83)
+     * @param[in] voltage 电压 (45-90V)
+     * @param[in] current 电流 (0-20A)
+     * @param[in] on_off 开关状态 (0=关, 1=开)
+     * @return 0=成功, -1=失败
+     */
+    int (*set_ch)(uint8_t addr, float voltage, float current, uint8_t on_off);
+
+    /**
+     * @brief 设置双路同步输出
+     * @param[in] channels 通道地址数组 (2个通道)
+     * @param[in] voltage 电压 (45-90V)
+     * @param[in] current 电流 (0-20A)
+     * @param[in] on_off 开关状态 (0=关, 1=开)
+     * @return 0=成功, -1=失败
+     */
+    int (*set_power)(const uint8_t *channels, float voltage, float current, uint8_t on_off);
+
+    /**
+     * @brief 设置功率优先级
+     * @param[in] priority 优先级数组 [ch1,ch2,ch3,ch4]
+     * @return 0=成功, -1=失败
+     */
+    int (*set_priority)(const uint8_t *priority);
 } app_mqtt_ctrl_iface_t;
 
 /*=========================================================

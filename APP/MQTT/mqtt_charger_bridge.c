@@ -97,6 +97,67 @@ static int bridge_query_channels(const uint8_t *channels, uint8_t count)
 }
 
 /**
+ * @brief 设置单路输出
+ */
+static int bridge_set_ch(uint8_t addr, float voltage, float current, uint8_t on_off)
+{
+    printf("[BRIDGE] SET_CH: 0x%02X, %.1fV, %.1fA, state=%d\r\n", addr, voltage, current, on_off);
+
+    /* 参数范围检查 */
+    if (voltage < 45.0f || voltage > 90.0f) {
+        printf("[BRIDGE] Voltage out of range (45-90V)\r\n");
+        return -1;
+    }
+    if (current < 0.0f || current > 20.0f) {
+        printf("[BRIDGE] Current out of range (0-20A)\r\n");
+        return -1;
+    }
+
+    return Charger_SetOutput(addr, voltage, current, on_off);
+}
+
+/**
+ * @brief 设置双路同步输出
+ */
+static int bridge_set_power(const uint8_t *channels, float voltage, float current, uint8_t on_off)
+{
+    printf("[BRIDGE] SET_POWER: Ch[0x%02X,0x%02X], %.1fV, %.1fA, state=%d\r\n",
+           channels[0], channels[1], voltage, current, on_off);
+
+    /* 参数范围检查 */
+    if (voltage < 45.0f || voltage > 90.0f) {
+        printf("[BRIDGE] Voltage out of range (45-90V)\r\n");
+        return -1;
+    }
+    if (current < 0.0f || current > 20.0f) {
+        printf("[BRIDGE] Current out of range (0-20A)\r\n");
+        return -1;
+    }
+
+    /* 设置两个通道 */
+    for (uint8_t i = 0; i < 2; i++) {
+        if (Charger_SetOutput(channels[i], voltage, current, on_off) != 0) {
+            printf("[BRIDGE] Failed to set Ch 0x%02X\r\n", channels[i]);
+            return -1;
+        }
+        HAL_Delay(10);
+    }
+
+    return 0;
+}
+
+/**
+ * @brief 设置功率优先级
+ */
+static int bridge_set_priority(const uint8_t *priority)
+{
+    printf("[BRIDGE] SET_PRIORITY: [%d,%d,%d,%d]\r\n",
+           priority[0], priority[1], priority[2], priority[3]);
+
+    return Charger_SetPriority(priority);
+}
+
+/**
  * @brief 获取充电器状态
  */
 static void bridge_get_state(app_mqtt_state_t *state)
@@ -155,7 +216,10 @@ const app_mqtt_ctrl_iface_t g_mqtt_charger_bridge = {
     .power_off = bridge_power_off,
     .query_module = bridge_query_module,
     .query_channels = bridge_query_channels,
-    .get_state = bridge_get_state
+    .get_state = bridge_get_state,
+    .set_ch = bridge_set_ch,
+    .set_power = bridge_set_power,
+    .set_priority = bridge_set_priority
 };
 
 /**

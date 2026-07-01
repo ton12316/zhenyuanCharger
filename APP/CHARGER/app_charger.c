@@ -105,11 +105,23 @@ int Charger_SetOutput(uint8_t ch_addr, float voltage, float current, uint8_t on_
     txMsg.dlc = 5;  // 数据长度 5 字节
 
     // 数据格式: [开关, 电压H, 电压L, 电流H, 电流L]
-    txMsg.data[0] = on_off;
-    txMsg.data[1] = (volt_int >> 8) & 0xFF;
-    txMsg.data[2] = volt_int & 0xFF;
-    txMsg.data[3] = (curr_int >> 8) & 0xFF;
-    txMsg.data[4] = curr_int & 0xFF;
+    // off时: 开关=0x02, 电压电流=0
+    // on时:  开关=0x01, 使用设定值
+    if (on_off == CHARGER_STATE_OFF) {
+        // 关机: 0x02 00 00 00 00
+        txMsg.data[0] = CHARGER_STATE_OFF;
+        txMsg.data[1] = 0x00;
+        txMsg.data[2] = 0x00;
+        txMsg.data[3] = 0x00;
+        txMsg.data[4] = 0x00;
+    } else {
+        // 开机: 0x01 + 电压电流值
+        txMsg.data[0] = CHARGER_STATE_ON;
+        txMsg.data[1] = (volt_int >> 8) & 0xFF;
+        txMsg.data[2] = volt_int & 0xFF;
+        txMsg.data[3] = (curr_int >> 8) & 0xFF;
+        txMsg.data[4] = curr_int & 0xFF;
+    }
 
     if (CAN_Transmit(s_chargerCan, &txMsg, 100) == 0)
     {
@@ -138,10 +150,10 @@ int Charger_SetPriority(const uint8_t *priority)
     // 构建 CAN ID: 0x0860xxxx (扩展帧)
     txMsg.id = Charger_BuildCanId(CHARGER_CMD_SET_PRIORITY, CHARGER_MONITOR_ADDR, CHARGER_CH_ADDR_MIN) | 0x80000000U;
     txMsg.type = CAN_FRAME_DATA;
-    txMsg.dlc = 5;
+    txMsg.dlc = 4;  // 只发 4 字节优先级
 
-    // 数据格式: [ch1优先级, ch2优先级, ch3优先级, ch4优先级, 保留]
-    for (uint8_t i = 0; i < CHARGER_CHANNEL_NUM; i++)
+    // 数据格式: [ch1优先级, ch2优先级, ch3优先级, ch4优先级]
+    for (uint8_t i = 0; i < 4; i++)
     {
         txMsg.data[i] = priority[i];
     }
@@ -408,6 +420,8 @@ void Charger_Task(void)
         // // 查询所有使用的通道状态 (0x80, 0x81)
         // Charger_QueryChannelStatus(0x80);
         // Charger_QueryChannelStatus(0x81);
+        // Charger_QueryChannelStatus(0x82);
+        // Charger_QueryChannelStatus(0x83);
     }
 
     // 检测各通道通讯超时
