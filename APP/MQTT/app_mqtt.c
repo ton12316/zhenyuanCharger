@@ -6,6 +6,7 @@
 #include "app_mqtt.h"
 #include "mqtt_client.h"
 #include "cJSON.h"
+#include "app_charger.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -13,15 +14,26 @@
  私有变量
 =========================================================*/
 
-static const app_mqtt_data_iface_t *s_data_iface = NULL;
+static const app_mqtt_ctrl_iface_t *s_ctrl_iface = NULL;
 static uint32_t s_state_publish_ms = 0;       /* 状态上报定时器 */
 static uint32_t s_ack_publish_ms = 0;         /* 应答上报定时器 */
 static uint8_t s_cmd_rx_buf[MQTT_CMD_RX_BUF_MAX];
 static system_state_e s_system_state = SYSTEM_STATE_OFF;  /* 系统开关状态 */
+static uint16_t s_frame_seq = 0;              /* 帧序号 */
+
+/* 通道配置（可配置） */
+static uint8_t s_channels[] = {0x80, 0x81};  /* 使用的通道地址 */
+static uint8_t s_channel_count = 2;          /* 通道数量 */
+static uint8_t s_priority[] = {1, 2, 3, 4, 5}; /* 默认优先级 */
 
 /*=========================================================
  内部函数声明
 =========================================================*/
+
+/**
+ * @brief 从Charger_Status转换为MQTT状态
+ */
+static void convert_charger_to_mqtt_state(app_mqtt_state_t *state);
 
 /**
  * @brief 构建状态上报JSON
@@ -43,21 +55,32 @@ static void handle_set_mode_cmd(cJSON *cmd_obj);
  */
 static void send_cmd_ack(const char *cmd, int success, const char *msg);
 
+/**
+ * @brief 执行开机流程
+ */
+static int do_power_on(charger_mode_e mode);
+
+/**
+ * @brief 执行关机流程
+ */
+static int do_power_off(void);
+
 /*=========================================================
  公共函数实现
 =========================================================*/
 
-void app_mqtt_init(const app_mqtt_data_iface_t *data_iface)
+void app_mqtt_init(const app_mqtt_ctrl_iface_t *ctrl_iface)
 {
-    s_data_iface = data_iface;
+    s_ctrl_iface = ctrl_iface;
     s_state_publish_ms = 0;
     s_ack_publish_ms = 0;
     s_system_state = SYSTEM_STATE_OFF;
+    s_frame_seq = 0;
 }
 
 void app_mqtt_process(void)
 {
-    if (s_data_iface == NULL) {
+    if (s_ctrl_iface == NULL) {
         return;
     }
 
@@ -87,19 +110,23 @@ void app_mqtt_process(void)
         /* 状态上报（每10秒） */
         if (now - s_state_publish_ms >= 10000) {
             s_state_publish_ms = now;
+
+            /* 查询状态 */
+            s_ctrl_iface->query_module();
+            s_ctrl_iface->query_channels(s_channels, s_channel_count);
+
+            /* 延迟等待CAN回复 */
+            HAL_Delay(50);
+
+            /* 发送状态 */
             app_mqtt_publish_state();
         }
 
-        /* 周期应答（每10秒） */
+        /* 周期应答（每10秒，自动收到0x08 50广播） */
         if (now - s_ack_publish_ms >= 10000) {
             s_ack_publish_ms = now;
 
-            /* 先发送CAN总线广播 */
-            if (s_data_iface->can_broadcast) {
-                s_data_iface->can_broadcast();
-            }
-
-            /* 再发送charger/ack（完整状态） */
+            /* 发送charger/ack（完整状态） */
             send_cmd_ack("SET_MODE", 1, NULL);
         }
     }
@@ -107,15 +134,25 @@ void app_mqtt_process(void)
 
 void app_mqtt_publish_state(void)
 {
-    if (s_data_iface == NULL) {
+    if (s_ctrl_iface == NULL) {
         return;
     }
 
     app_mqtt_state_t state;
     memset(&state, 0, sizeof(state));
 
-    /* 通过数据接口获取状态 */
-    s_data_iface->get_state(&state);
+    /* 增加帧序号 */
+    s_frame_seq++;
+    if (s_frame_seq >= 65535) {
+        s_frame_seq = 0;
+    }
+    state.frame_seq = s_frame_seq;
+    state.valid = 1;
+    state.channel_count = s_channel_count;
+    memcpy(state.priority, s_priority, sizeof(s_priority));
+
+    /* 通过控制接口获取状态 */
+    s_ctrl_iface->get_state(&state);
 
     cJSON *root = cJSON_CreateObject();
     if (root) {
@@ -133,6 +170,55 @@ void app_mqtt_publish_state(void)
 /*=========================================================
  内部函数实现
 =========================================================*/
+
+static void convert_charger_to_mqtt_state(app_mqtt_state_t *state)
+{
+    if (state == NULL) {
+        return;
+    }
+
+    /* 从APP/CHARGER获取状态 */
+    Charger_ModuleStatus module_status;
+    Charger_GetModuleStatus(&module_status);
+
+    state->module.te = module_status.temperature;
+    state->module.tp = module_status.temperature;  /* 暂用同一温度 */
+    state->module.gv = module_status.grid_voltage;
+    state->module.lv = module_status.llc_voltage;
+    state->module.fc = module_status.fault;
+    state->module.ws = module_status.status;
+
+    /* 获取各通道状态 */
+    for (uint8_t i = 0; i < s_channel_count; i++) {
+        uint8_t addr = s_channels[i];
+        Charger_ChannelStatus ch_status;
+
+        if (Charger_GetChannelStatus(addr, &ch_status) == 0) {
+            /* 转换地址字符串 */
+            static char addr_str[2][4];
+            snprintf(addr_str[i], sizeof(addr_str[i]), "%02X", addr);
+            state->channels[i].addr = addr_str[i];
+
+            /* 转换状态 */
+            state->channels[i].online = ch_status.online;
+            switch (ch_status.status) {
+                case 0x00: state->channels[i].rs = RUN_STATE_STANDBY; break;
+                case 0x01: state->channels[i].rs = RUN_STATE_STANDBY; break;
+                case 0x02: state->channels[i].rs = RUN_STATE_PRECHARGE; break;
+                case 0x03: state->channels[i].rs = RUN_STATE_CHARGING; break;
+                default: state->channels[i].rs = RUN_STATE_STANDBY; break;
+            }
+
+            state->channels[i].vs = ch_status.voltage_set;
+            state->channels[i].is = ch_status.current_set;
+            state->channels[i].vo = ch_status.voltage_out;
+            state->channels[i].vo_real = ch_status.voltage_out;
+            state->channels[i].io_real = ch_status.current_out;
+            state->channels[i].power_limit = (uint16_t)(ch_status.power_limit * 10);
+            state->channels[i].alarm = ch_status.fault;
+        }
+    }
+}
 
 static void build_state_json(cJSON *root, const app_mqtt_state_t *state)
 {
@@ -183,60 +269,83 @@ static void build_ack_json(cJSON *root, const app_mqtt_state_t *state)
         cJSON_AddNumberToObject(ch_item, "vs", state->channels[i].vs);
         cJSON_AddNumberToObject(ch_item, "is", state->channels[i].is);
         cJSON_AddNumberToObject(ch_item, "rs", state->channels[i].rs);
-        cJSON_AddNumberToObject(ch_item, "ac", 0);  /* 告警码 */
-        cJSON_AddNumberToObject(ch_item, "pl", 5.0f);  /* 功率限制 */
+        cJSON_AddNumberToObject(ch_item, "ac", state->channels[i].alarm);
+        cJSON_AddNumberToObject(ch_item, "pl", (double)state->channels[i].power_limit / 10.0);
         cJSON_AddItemToArray(ch, ch_item);
     }
     cJSON_AddItemToObject(root, "ch", ch);
 
     /* pr: priority-通道优先级数组 */
     cJSON *pr = cJSON_CreateArray();
-    cJSON_AddItemToArray(pr, cJSON_CreateNumber(1));
-    cJSON_AddItemToArray(pr, cJSON_CreateNumber(2));
-    cJSON_AddItemToArray(pr, cJSON_CreateNumber(3));
-    cJSON_AddItemToArray(pr, cJSON_CreateNumber(4));
-    cJSON_AddItemToArray(pr, cJSON_CreateNumber(5));
+    for (uint8_t i = 0; i < 5; i++) {
+        cJSON_AddItemToArray(pr, cJSON_CreateNumber(state->priority[i]));
+    }
     cJSON_AddItemToObject(root, "pr", pr);
 }
 
 static void handle_set_mode_cmd(cJSON *cmd_obj)
 {
-    if (s_data_iface == NULL || s_data_iface->handle_set_mode == NULL) {
-        send_cmd_ack("SET_MODE", 0, "数据接口未实现");
-        return;
-    }
-
     cJSON *mode_item = cJSON_GetObjectItem(cmd_obj, "mode");
     cJSON *state_item = cJSON_GetObjectItem(cmd_obj, "state");
 
-    app_mqtt_set_mode_param_t param;
-    param.mode = (mode_item && cJSON_IsString(mode_item)) ? mode_item->valuestring : "unknown";
-    param.state = (state_item && cJSON_IsString(state_item)) ? state_item->valuestring : "unknown";
+    const char *mode_str = (mode_item && cJSON_IsString(mode_item)) ? mode_item->valuestring : "unknown";
+    const char *state_str = (state_item && cJSON_IsString(state_item)) ? state_item->valuestring : "unknown";
 
-    /* 打印命令内容 */
-    printf("[APP_MQTT] SET_MODE: mode=%s, state=%s\r\n", param.mode, param.state);
+    printf("[APP_MQTT] SET_MODE: mode=%s, state=%s\r\n", mode_str, state_str);
 
-    /* 调用数据接口处理命令 */
-    int ret = s_data_iface->handle_set_mode(&param);
-
-    if (ret == 0) {
-        /* 更新系统状态 */
-        if (strcmp(param.state, "on") == 0) {
-            s_system_state = SYSTEM_STATE_ON;
-            s_ack_publish_ms = HAL_GetTick();  /* 启动定时器 */
-            printf("[APP_MQTT] System turned ON\r\n");
-        } else if (strcmp(param.state, "off") == 0) {
-            s_system_state = SYSTEM_STATE_OFF;
-            printf("[APP_MQTT] System turned OFF, stopping periodic ACK\r\n");
-        } else {
-            printf("[APP_MQTT] Unknown state: %s\r\n", param.state);
-        }
+    /* 解析充电模式 */
+    charger_mode_e mode = CHARGER_MODE_NORMAL;  /* 默认 NORMAL */
+    if (strcmp(mode_str, "SLOW") == 0) {
+        mode = CHARGER_MODE_SLOW;
+    } else if (strcmp(mode_str, "NORMAL") == 0) {
+        mode = CHARGER_MODE_NORMAL;
+    } else if (strcmp(mode_str, "FAST") == 0) {
+        mode = CHARGER_MODE_FAST;
     } else {
-        printf("[APP_MQTT] Command handler failed: %d\r\n", ret);
+        printf("[APP_MQTT] Unknown mode: %s, using NORMAL\r\n", mode_str);
     }
 
-    /* 发送应答（开机或关机都应答） */
+    int ret = -1;
+
+    if (strcmp(state_str, "on") == 0) {
+        ret = do_power_on(mode);
+        if (ret == 0) {
+            s_system_state = SYSTEM_STATE_ON;
+            s_state_publish_ms = HAL_GetTick();
+            s_ack_publish_ms = HAL_GetTick();
+            printf("[APP_MQTT] System turned ON\r\n");
+        }
+    } else if (strcmp(state_str, "off") == 0) {
+        ret = do_power_off();
+        if (ret == 0) {
+            s_system_state = SYSTEM_STATE_OFF;
+            printf("[APP_MQTT] System turned OFF\r\n");
+        }
+    } else {
+        printf("[APP_MQTT] Unknown state: %s\r\n", state_str);
+    }
+
     send_cmd_ack("SET_MODE", (ret == 0), NULL);
+}
+
+static int do_power_on(charger_mode_e mode)
+{
+    if (s_ctrl_iface == NULL || s_ctrl_iface->power_on == NULL) {
+        return -1;
+    }
+
+    /* 调用控制接口开机 */
+    return s_ctrl_iface->power_on(s_channels, s_channel_count, s_priority, mode);
+}
+
+static int do_power_off(void)
+{
+    if (s_ctrl_iface == NULL || s_ctrl_iface->power_off == NULL) {
+        return -1;
+    }
+
+    /* 调用控制接口关机 */
+    return s_ctrl_iface->power_off(s_channels, s_channel_count);
 }
 
 static void send_cmd_ack(const char *cmd, int success, const char *msg)
@@ -247,9 +356,15 @@ static void send_cmd_ack(const char *cmd, int success, const char *msg)
             /* 获取当前状态 */
             app_mqtt_state_t state;
             memset(&state, 0, sizeof(state));
-            if (s_data_iface && s_data_iface->get_state) {
-                s_data_iface->get_state(&state);
+            state.frame_seq = s_frame_seq;
+            state.valid = 1;
+            state.channel_count = s_channel_count;
+            memcpy(state.priority, s_priority, sizeof(s_priority));
+
+            if (s_ctrl_iface && s_ctrl_iface->get_state) {
+                s_ctrl_iface->get_state(&state);
             }
+
             build_ack_json(root, &state);
         } else {
             /* 失败应答 */

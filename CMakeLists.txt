@@ -41,8 +41,8 @@ add_subdirectory(BSP/CAN)
 add_subdirectory(BSP/ETH)
 add_subdirectory(BSP/MQTT)
 add_subdirectory(BSP/cJSON)
+add_subdirectory(APP/CHARGER)
 add_subdirectory(APP/MQTT)
-add_subdirectory(TEST)
 
 # Link directories setup
 target_link_directories(${CMAKE_PROJECT_NAME} PRIVATE
@@ -61,8 +61,8 @@ target_include_directories(${CMAKE_PROJECT_NAME} PRIVATE
     BSP/ETH
     BSP/MQTT
     BSP/cJSON
+    APP/CHARGER
     APP/MQTT
-    TEST
 )
 
 # Add project symbols (macros)
@@ -82,6 +82,6 @@ target_link_libraries(${CMAKE_PROJECT_NAME}
     bsp_eth
     bsp_mqtt
     bsp_cjson
+    app_charger
     app_mqtt
-    test_mock
 )

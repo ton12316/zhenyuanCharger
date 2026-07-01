@@ -4,8 +4,7 @@
  *
  * @par 架构
  * - APP/MQTT：纯协议处理，通过数据接口获取数据
- * - TEST/：模拟数据实现
- * - APP/Charger：未来真实的充电器数据接口
+ * - APP/CHARGER：真实的充电器CAN通信接口
  */
 
 #ifndef APP_MQTT_H
@@ -18,7 +17,7 @@ extern "C" {
 #endif
 
 /*=========================================================
- 数据接口定义（由数据源实现）
+ 数据接口定义（连接到APP/CHARGER）
 =========================================================*/
 
 /** 运行状态枚举 */
@@ -37,6 +36,13 @@ typedef enum {
     SYSTEM_STATE_ON           /* 开机 */
 } system_state_e;
 
+/** 充电模式枚举 */
+typedef enum {
+    CHARGER_MODE_SLOW = 0,    /* 慢充 5A */
+    CHARGER_MODE_NORMAL,      /* 正常 10A */
+    CHARGER_MODE_FAST         /* 快充 20A */
+} charger_mode_e;
+
 /** 通道状态结构 */
 typedef struct {
     const char *addr;      /* 模块地址 */
@@ -45,6 +51,10 @@ typedef struct {
     float vs;              /* 设定电压(V) */
     float is;              /* 设定电流(A) */
     float vo;              /* 输出端电压(V) */
+    float vo_real;         /* 实际输出电压(V) */
+    float io_real;         /* 实际输出电流(A) */
+    uint16_t power_limit;  /* 功率限流(A*10) */
+    uint8_t alarm;         /* 告警字节 */
 } app_mqtt_channel_t;
 
 /** 模块信息结构 */
@@ -53,8 +63,8 @@ typedef struct {
     float tp;              /* PFC温度(℃) */
     float gv;              /* 电网电压(V) */
     float lv;              /* LLC电压(V) */
-    uint8_t fc;            /* 故障代码(bit位) */
-    uint8_t ws;            /* 工作状态(bit位) */
+    uint16_t fc;           /* 整机警告(bit位) */
+    uint8_t ws;            /* 整机状态(bit位) */
 } app_mqtt_module_t;
 
 /** 充电器状态结构（用于状态上报） */
@@ -64,37 +74,51 @@ typedef struct {
     app_mqtt_module_t module;
     app_mqtt_channel_t channels[8];  /* 最多8个通道 */
     uint8_t channel_count;           /* 实际通道数量 */
+    uint8_t priority[5];            /* 优先级数组 */
 } app_mqtt_state_t;
 
-/** SET_MODE命令参数 */
-typedef struct {
-    const char *mode;      /* SLOW/NORMAL/FAST */
-    const char *state;     /* on/off */
-} app_mqtt_set_mode_param_t;
-
 /**
- * @brief 数据获取接口（由数据源实现）
+ * @brief 充电器控制接口（连接到APP/CHARGER）
  */
 typedef struct {
+    /**
+     * @brief 开机控制
+     * @param[in] channels 通道地址数组
+     * @param[in] count 通道数量
+     * @param[in] priority 优先级数组
+     * @param[in] mode 充电模式 (SLOW=5A, NORMAL=10A, FAST=20A)
+     * @return 0=成功, -1=失败
+     */
+    int (*power_on)(const uint8_t *channels, uint8_t count, const uint8_t *priority, charger_mode_e mode);
+
+    /**
+     * @brief 关机控制
+     * @param[in] channels 通道地址数组
+     * @param[in] count 通道数量
+     * @return 0=成功, -1=失败
+     */
+    int (*power_off)(const uint8_t *channels, uint8_t count);
+
+    /**
+     * @brief 查询整机状态
+     * @return 0=成功, -1=失败
+     */
+    int (*query_module)(void);
+
+    /**
+     * @brief 查询通道状态
+     * @param[in] channels 通道地址数组
+     * @param[in] count 通道数量
+     * @return 0=成功, -1=失败
+     */
+    int (*query_channels)(const uint8_t *channels, uint8_t count);
+
     /**
      * @brief 获取充电器状态
      * @param[out] state 状态数据输出
      */
     void (*get_state)(app_mqtt_state_t *state);
-
-    /**
-     * @brief 处理SET_MODE命令
-     * @param[in] param 命令参数
-     * @return 0=成功, -1=失败
-     */
-    int (*handle_set_mode)(const app_mqtt_set_mode_param_t *param);
-
-    /**
-     * @brief 向CAN总线发送广播数据（开机后每10秒调用）
-     * @note 暂时为模拟实现，未来调用BSP/CAN模块
-     */
-    void (*can_broadcast)(void);
-} app_mqtt_data_iface_t;
+} app_mqtt_ctrl_iface_t;
 
 /*=========================================================
  公共API
@@ -102,9 +126,9 @@ typedef struct {
 
 /**
  * @brief 初始化APP层MQTT模块
- * @param[in] data_iface 数据接口（可实现为模拟数据或真实数据）
+ * @param[in] ctrl_iface 控制接口（连接到APP/CHARGER）
  */
-void app_mqtt_init(const app_mqtt_data_iface_t *data_iface);
+void app_mqtt_init(const app_mqtt_ctrl_iface_t *ctrl_iface);
 
 /**
  * @brief 处理MQTT应用层逻辑（在mqtt_client_process之后调用）

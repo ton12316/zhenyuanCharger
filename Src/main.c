@@ -29,7 +29,9 @@
 #include "mqtt_client.h"
 #include "eth_diag.h"
 #include "app_mqtt.h"
-#include "charger_data_mock.h"
+#include "mqtt_charger_bridge.h"
+#include "app_charger.h"
+#include "bsp_can.h"
 
 /* USER CODE END Includes */
 
@@ -37,6 +39,7 @@
 /* USER CODE BEGIN PTD */
 #define MQTT_CLIENT_ENABLE      1  /* MQTT客户端功能开关 */
 #define ETH_DIAG_ENABLE         1  /* 以太网诊断功能开关 */
+#define CHARGER_ENABLE          1  /* 充电器功能开关-查询整机和单独状态 */
 /* USER CODE END PTD */
 
 /* Private define ------------------------------------------------------------*/
@@ -106,8 +109,28 @@ int main(void)
   mqtt_client_init();
   printf("MQTT client initialized\r\n");
 
-  /* APP层MQTT初始化（使用模拟数据接口） */
-  app_mqtt_init(charger_data_mock_get_iface());
+#if CHARGER_ENABLE
+  /* 先初始化 CAN 硬件 */
+  if (CAN_Init(&hcan1) == 0) {
+    printf("CAN initialized\r\n");
+  } else {
+    printf("CAN init failed\r\n");
+  }
+
+  /* 充电器初始化 */
+  if (Charger_Init(&hcan1) == 0) {
+    printf("Charger initialized\r\n");
+
+    /* 注册CAN接收回调（FIFO0） */
+    CAN_Receive_IT(&hcan1, CAN_RX_FIFO0, Charger_ProcessRx);
+    printf("CAN RX callback registered\r\n");
+  } else {
+    printf("Charger init failed\r\n");
+  }
+#endif
+
+  /* APP层MQTT初始化（使用Charger桥接接口） */
+  app_mqtt_init(mqtt_charger_bridge_get_iface());
   printf("APP MQTT initialized\r\n");
 #endif
 
@@ -132,6 +155,11 @@ int main(void)
     mqtt_client_process();
     app_mqtt_process();
 #endif
+
+// #if CHARGER_ENABLE
+//     /* 充电器周期任务 */
+//     Charger_Task();
+// #endif
 
     if (!printed_once && now >= 1000U) {
       s_eth_diag_ms = now;
