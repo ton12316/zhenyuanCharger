@@ -117,6 +117,13 @@ int main(void)
     printf("CAN init failed\r\n");
   }
 
+  /* 配置CAN过滤器（接收所有消息） */
+  if (CAN_FilterConfigMaskAll(&hcan1, 0, CAN_RX_FIFO0) == 0) {
+    printf("CAN filter configured\r\n");
+  } else {
+    printf("CAN filter config failed\r\n");
+  }
+
   /* 充电器初始化 */
   if (Charger_Init(&hcan1) == 0) {
     printf("Charger initialized\r\n");
@@ -156,10 +163,10 @@ int main(void)
     app_mqtt_process();
 #endif
 
-// #if CHARGER_ENABLE
-//     /* 充电器周期任务 */
-//     Charger_Task();
-// #endif
+#if CHARGER_ENABLE
+    /* 充电器周期任务（100ms调用一次） */
+    Charger_Task();
+#endif
 
     if (!printed_once && now >= 1000U) {
       s_eth_diag_ms = now;

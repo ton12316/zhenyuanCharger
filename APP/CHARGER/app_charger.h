@@ -193,6 +193,37 @@ int Charger_CloseChannel(uint8_t ch_addr);
  */
 int Charger_CloseAll(void);
 
+/**
+ * @brief 使能周期性查询（10秒上报）
+ */
+void Charger_EnablePeriodicQuery(void);
+
+/**
+ * @brief 禁能周期性查询
+ */
+void Charger_DisablePeriodicQuery(void);
+
+/**
+ * @brief 获取当前设置的优先级
+ * @param priority 输出缓冲区，至少5字节
+ * @retval 0: 成功, -1: 失败
+ */
+int Charger_GetPriority(uint8_t *priority);
+
+/**
+ * @brief 注册广播帧回调
+ * @param callback 回调函数指针
+ * @note 当收到0x80和0x81的0x0850广播响应后触发
+ */
+void Charger_RegisterBroadcastCallback(void (*callback)(void));
+
+/**
+ * @brief 注册查询完成回调
+ * @param callback 回调函数指针
+ * @note 当收到0x0870模块状态响应后触发
+ */
+void Charger_RegisterQueryCompleteCallback(void (*callback)(void));
+
 #ifdef __cplusplus
 }
 #endif

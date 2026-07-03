@@ -97,6 +97,15 @@
 #define CHECKSUM_CHECK_ICMP6 0
 /*-----------------------------------------------------------------------------*/
 /* USER CODE BEGIN 1 */
+/* 内存池配置 - 增加超时池大小以避免断言错误 */
+#define MEMP_NUM_SYS_TIMEOUT       32      /* 系统超时池 */
+#define MEMP_NUM_TCP_PCB           32      /* TCP连接数量 */
+#define MEMP_NUM_UDP_PCB           8       /* UDP连接数量 */
+#define MEMP_NUM_NETCONN           16      /* Netconn结构 */
+#define MEMP_NUM_NETDB             8       /* DNS缓存 */
+#define PBUF_POOL_SIZE             32      /* PBUF池大小 */
+#define MEMP_NUM_TCPIP_MSGAPI      64      /* TCP/IP消息API池 */
+#define LWIP_VENDOR_HOOK            1       /* 启用供应商钩子 */
 
 /* USER CODE END 1 */
 

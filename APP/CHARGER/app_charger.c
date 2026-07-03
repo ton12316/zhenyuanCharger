@@ -8,6 +8,14 @@ static CAN_HandleTypeDef *s_chargerCan = NULL;
 static Charger_Status s_chargerStatus = {0};
 static uint32_t s_lastQueryTime = 0;
 static uint8_t s_autoPrintEnable = 1;  // 自动打印开关
+static uint8_t s_periodicQueryEnabled = 0;  // 周期性查询使能标志
+static uint8_t s_currentPriority[4] = {1, 2, 3, 4};  // 当前优先级（4路）
+
+/* 回调函数指针 */
+static void (*s_broadcastCallback)(void) = NULL;
+static void (*s_queryCompleteCallback)(void) = NULL;
+static uint8_t s_pendingBroadcastCount = 0;  // 待接收的广播帧计数
+static uint8_t s_pendingQueryCount = 0;      // 待接收的查询帧计数（0x0870 + 0x80 + 0x81）
 
 /* ==================== 辅助函数 ==================== */
 
@@ -158,6 +166,9 @@ int Charger_SetPriority(const uint8_t *priority)
         txMsg.data[i] = priority[i];
     }
 
+    // 保存优先级值
+    memcpy(s_currentPriority, priority, 4);
+
     return CAN_Transmit(s_chargerCan, &txMsg, 100);
 }
 
@@ -253,7 +264,7 @@ uint8_t Charger_IsChannelTimeout(uint8_t ch_addr)
 
 /**
  * @brief 解析设置输出响应 (0x0850)
- * 数据格式: [电压H, 电压L, 电流H, 电流L, 限流H, 限流L, 状态, 故障]
+ * 数据格式: [电压H, 电压L, 电流H, 电流L, 状态H, 状态L, 功率限流H, 功率限流L]
  */
 static void Charger_ParseSetOutputResp(uint8_t src_addr, const uint8_t *data, uint8_t dlc)
 {
@@ -265,15 +276,17 @@ static void Charger_ParseSetOutputResp(uint8_t src_addr, const uint8_t *data, ui
     // 只处理 0x80 和 0x81
     if (src_addr != 0x80 && src_addr != 0x81) return;
 
+    // 数据格式: [电压H, 电压L, 电流H, 电流L, 状态H, 状态L, 功率限流H, 功率限流L]
+    // 电压: 0.1V/unit, 电流: 0.01A/unit
     uint16_t voltage = (data[0] << 8) | data[1];
     uint16_t current = (data[2] << 8) | data[3];
-    uint16_t power_limit = (data[4] << 8) | data[5];
+    uint16_t power_limit = (data[6] << 8) | data[7];
 
     s_chargerStatus.channels[idx].voltage_out = voltage * CHARGER_VOLTAGE_SCALE;
     s_chargerStatus.channels[idx].current_out = current * CHARGER_CURRENT_SCALE;
     s_chargerStatus.channels[idx].power_limit = power_limit * CHARGER_CURRENT_SCALE;
-    s_chargerStatus.channels[idx].status = data[6];
-    s_chargerStatus.channels[idx].fault = data[7];
+    s_chargerStatus.channels[idx].status = data[4];  // 状态字节（低字节）
+    s_chargerStatus.channels[idx].fault = data[5];   // 告警字节
     s_chargerStatus.channels[idx].last_rx_time = HAL_GetTick();
     s_chargerStatus.channels[idx].online = 1;
 
@@ -282,6 +295,17 @@ static void Charger_ParseSetOutputResp(uint8_t src_addr, const uint8_t *data, ui
     {
         printf("[RX] Ch 0x%02X Status Updated\r\n", src_addr);
         Charger_PrintChannelStatus(src_addr);
+    }
+
+    // 追踪广播响应计数（等待0x80和0x81都响应）
+    s_pendingBroadcastCount |= (1 << idx);
+    if (s_pendingBroadcastCount == 0x03)  // 0x80和0x81都响应
+    {
+        s_pendingBroadcastCount = 0;  // 重置计数
+        if (s_broadcastCallback != NULL)
+        {
+            s_broadcastCallback();  // 触发广播回调
+        }
     }
 }
 
@@ -324,11 +348,18 @@ static void Charger_ParseModuleStatusResp(const uint8_t *data, uint8_t dlc)
         printf("[RX] Module Status Updated\r\n");
         Charger_PrintModuleStatus();
     }
+
+    // 标记收到0x0870响应，触发查询完成回调（立即发送STATE）
+    s_pendingQueryCount |= 0x01;
+    if (s_queryCompleteCallback != NULL)
+    {
+        s_queryCompleteCallback();  // 触发查询完成回调
+    }
 }
 
 /**
  * @brief 解析单路状态响应 (0x0880)
- * 数据格式: [保留, 设定电压H, 设定电压L, 设定电流H, 设定电流L, 输出电压H, 输出电压L, 状态]
+ * 数据格式: [命令电压H, 命令电压L, 输出电容电压H, 输出电容电压L, 命令电流H, 命令电流L, LLC开关机, 保留]
  */
 static void Charger_ParseChannelStatusResp(uint8_t src_addr, const uint8_t *data, uint8_t dlc)
 {
@@ -340,14 +371,16 @@ static void Charger_ParseChannelStatusResp(uint8_t src_addr, const uint8_t *data
     // 只处理 0x80 和 0x81
     if (src_addr != 0x80 && src_addr != 0x81) return;
 
-    uint16_t cmd_voltage = (data[1] << 8) | data[2];
-    uint16_t cmd_current = (data[3] << 8) | data[4];
-    uint16_t out_voltage = (data[5] << 8) | data[6];
+    // 数据格式: [命令电压H, 命令电压L, 输出电容电压H, 输出电容电压L, 命令电流H, 命令电流L, LLC开关机, 保留]
+    // 电压: 0.1V/unit, 电流: 0.01A/unit
+    uint16_t cmd_voltage = (data[0] << 8) | data[1];
+    uint16_t out_voltage = (data[2] << 8) | data[3];
+    uint16_t cmd_current = (data[4] << 8) | data[5];
 
     s_chargerStatus.channels[idx].voltage_set = cmd_voltage * CHARGER_VOLTAGE_SCALE;
     s_chargerStatus.channels[idx].current_set = cmd_current * CHARGER_CURRENT_SCALE;
     s_chargerStatus.channels[idx].voltage_out = out_voltage * CHARGER_VOLTAGE_SCALE;
-    s_chargerStatus.channels[idx].status = data[7];
+    s_chargerStatus.channels[idx].status = data[6];  // LLC开关机状态
     s_chargerStatus.channels[idx].last_rx_time = HAL_GetTick();
     s_chargerStatus.channels[idx].online = 1;
 
@@ -356,6 +389,18 @@ static void Charger_ParseChannelStatusResp(uint8_t src_addr, const uint8_t *data
     {
         printf("[RX] Ch 0x%02X Query Response\r\n", src_addr);
         Charger_PrintChannelStatus(src_addr);
+    }
+
+    // 追踪查询响应计数（等待0x0870 + 0x80 + 0x81都响应）
+    // 0x80设置bit 1, 0x81设置bit 2
+    s_pendingQueryCount |= (1 << (idx + 1));
+    if (s_pendingQueryCount == 0x07)  // 0x0870 + 0x80 + 0x81都响应
+    {
+        s_pendingQueryCount = 0;  // 重置计数
+        if (s_queryCompleteCallback != NULL)
+        {
+            s_queryCompleteCallback();  // 触发查询完成回调
+        }
     }
 }
 
@@ -411,17 +456,24 @@ void Charger_Task(void)
 {
     uint32_t now = HAL_GetTick();
 
-    // 每 10 秒查询一次模块状态
-    if (now - s_lastQueryTime >= 10000)
-    { 
-        s_lastQueryTime = now;
-        Charger_QueryModuleStatus();
+    // 只有在周期性查询使能时才进行定时查询
+    if (s_periodicQueryEnabled)
+    {
+        // 每 10 秒查询一次模块状态
+        if (now - s_lastQueryTime >= 10000)
+        {
+            s_lastQueryTime = now;
 
-        // // 查询所有使用的通道状态 (0x80, 0x81)
-        // Charger_QueryChannelStatus(0x80);
-        // Charger_QueryChannelStatus(0x81);
-        // Charger_QueryChannelStatus(0x82);
-        // Charger_QueryChannelStatus(0x83);
+            // 重置查询计数器
+            s_pendingQueryCount = 0;
+
+            // 查询模块整机状态
+            Charger_QueryModuleStatus();
+
+            // 查询所有使用的通道状态 (0x80, 0x81)
+            Charger_QueryChannelStatus(0x80);
+            Charger_QueryChannelStatus(0x81);
+        }
     }
 
     // 检测各通道通讯超时
@@ -544,4 +596,64 @@ int Charger_CloseAll(void)
     }
 
     return ret;
+}
+
+/**
+ * @brief 使能周期性查询（10秒上报）
+ */
+void Charger_EnablePeriodicQuery(void)
+{
+    s_periodicQueryEnabled = 1;
+    s_lastQueryTime = HAL_GetTick();  // 重置计时器
+    printf("[Charger] Periodic query ENABLED\r\n");
+}
+
+/**
+ * @brief 禁能周期性查询
+ */
+void Charger_DisablePeriodicQuery(void)
+{
+    s_periodicQueryEnabled = 0;
+    printf("[Charger] Periodic query DISABLED\r\n");
+}
+
+/**
+ * @brief 获取当前设置的优先级
+ * @param priority 输出缓冲区，至少5字节
+ * @retval 0: 成功, -1: 失败
+ */
+int Charger_GetPriority(uint8_t *priority)
+{
+    if (priority == NULL)
+    {
+        return -1;
+    }
+
+    // 复制当前优先级值（4路）
+    memcpy(priority, s_currentPriority, 4);
+
+    // 第5个字节填充默认值（保持与5元素数组的兼容性）
+    priority[4] = 5;
+
+    return 0;
+}
+
+/**
+ * @brief 注册广播帧回调
+ * @param callback 回调函数指针
+ */
+void Charger_RegisterBroadcastCallback(void (*callback)(void))
+{
+    s_broadcastCallback = callback;
+    printf("[Charger] Broadcast callback registered\r\n");
+}
+
+/**
+ * @brief 注册查询完成回调
+ * @param callback 回调函数指针
+ */
+void Charger_RegisterQueryCompleteCallback(void (*callback)(void))
+{
+    s_queryCompleteCallback = callback;
+    printf("[Charger] Query complete callback registered\r\n");
 }

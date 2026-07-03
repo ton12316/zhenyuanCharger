@@ -470,7 +470,7 @@ static void send_cmd_ack(const char *cmd, int success, const char *msg)
                 (int)(is_int / 10), (int)abs(is_int % 10),
                 state.channels[i].rs,
                 state.channels[i].alarm,
-                (int)(pl_int / 10), (int)abs(pl_int % 10));
+                (int)(pl_int / 100), (int)abs(pl_int % 100));
         }
 
         /* 添加优先级数组（使用充电器确认的值）并闭合JSON */

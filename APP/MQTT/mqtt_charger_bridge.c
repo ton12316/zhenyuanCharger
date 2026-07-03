@@ -262,7 +262,7 @@ static void bridge_get_state(app_mqtt_state_t *state)
             }
 
             state->channels[i].io_real = ch_status.current_out;
-            state->channels[i].power_limit = (uint16_t)(ch_status.power_limit * 10);
+            state->channels[i].power_limit = (uint16_t)(ch_status.power_limit * 100);  /* 转换为0.01A单位 */
             state->channels[i].alarm = ch_status.fault;
 
             /* 状态映射 */

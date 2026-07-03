@@ -64,12 +64,12 @@ endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for the subdirectory.
-  include("/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/Release/APP/MQTT/cmake_install.cmake")
+  include("/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/Release/APP/CHARGER/cmake_install.cmake")
 endif()
 
 if(NOT CMAKE_INSTALL_LOCAL_ONLY)
   # Include the install script for the subdirectory.
-  include("/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/Release/TEST/cmake_install.cmake")
+  include("/c/Users/admin/Desktop/Project/charge_zhenyuan/code/Mini/build/Release/APP/MQTT/cmake_install.cmake")
 endif()
 
 string(REPLACE ";" "\n" CMAKE_INSTALL_MANIFEST_CONTENT

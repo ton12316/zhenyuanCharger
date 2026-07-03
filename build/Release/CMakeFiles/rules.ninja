@@ -147,6 +147,25 @@ rule C_STATIC_LIBRARY_LINKER__bsp_cjson_Release
 #############################################
 # Rule for compiling C files.
 
+rule C_COMPILER__app_charger_unscanned_Release
+  depfile = $DEP_FILE
+  deps = gcc
+  command = ${LAUNCHER}${CODE_CHECK}/c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-gcc.exe $DEFINES $INCLUDES $FLAGS -MD -MT $out -MF $DEP_FILE -o $out -c $in
+  description = Building C object $out
+
+
+#############################################
+# Rule for linking C static library.
+
+rule C_STATIC_LIBRARY_LINKER__app_charger_Release
+  command = $PRE_LINK && /usr/bin/cmake.exe -E rm -f $TARGET_FILE && /c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-ar.exe qc $TARGET_FILE $LINK_FLAGS $in && /c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-ranlib.exe $TARGET_FILE && $POST_BUILD
+  description = Linking C static library $TARGET_FILE
+  restat = $RESTAT
+
+
+#############################################
+# Rule for compiling C files.
+
 rule C_COMPILER__app_mqtt_unscanned_Release
   depfile = $DEP_FILE
   deps = gcc
@@ -158,25 +177,6 @@ rule C_COMPILER__app_mqtt_unscanned_Release
 # Rule for linking C static library.
 
 rule C_STATIC_LIBRARY_LINKER__app_mqtt_Release
-  command = $PRE_LINK && /usr/bin/cmake.exe -E rm -f $TARGET_FILE && /c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-ar.exe qc $TARGET_FILE $LINK_FLAGS $in && /c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-ranlib.exe $TARGET_FILE && $POST_BUILD
-  description = Linking C static library $TARGET_FILE
-  restat = $RESTAT
-
-
-#############################################
-# Rule for compiling C files.
-
-rule C_COMPILER__test_mock_unscanned_Release
-  depfile = $DEP_FILE
-  deps = gcc
-  command = ${LAUNCHER}${CODE_CHECK}/c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-gcc.exe $DEFINES $INCLUDES $FLAGS -MD -MT $out -MF $DEP_FILE -o $out -c $in
-  description = Building C object $out
-
-
-#############################################
-# Rule for linking C static library.
-
-rule C_STATIC_LIBRARY_LINKER__test_mock_Release
   command = $PRE_LINK && /usr/bin/cmake.exe -E rm -f $TARGET_FILE && /c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-ar.exe qc $TARGET_FILE $LINK_FLAGS $in && /c/Toolchain/arm-gnu-toolchain-14.2.rel1-mingw-w64-i686-arm-none-eabi/bin/arm-none-eabi-ranlib.exe $TARGET_FILE && $POST_BUILD
   description = Linking C static library $TARGET_FILE
   restat = $RESTAT
