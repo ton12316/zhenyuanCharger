@@ -75,6 +75,8 @@ typedef struct {
     app_mqtt_channel_t channels[8];  /* 最多8个通道 */
     uint8_t channel_count;           /* 实际通道数量 */
     uint8_t priority[5];            /* 优先级数组 */
+    uint8_t requested_channels[8];   /* 请求的通道地址（用于ACK响应） */
+    uint8_t requested_channel_count; /* 请求的通道数量 */
 } app_mqtt_state_t;
 
 /**

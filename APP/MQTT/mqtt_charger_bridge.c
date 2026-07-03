@@ -22,26 +22,29 @@ static int bridge_power_on(const uint8_t *channels, uint8_t count, const uint8_t
     switch (mode) {
         case CHARGER_MODE_SLOW:
             current = 5.0f;
-            printf("[BRIDGE] Mode: SLOW (5A)\r\n");
+            printf("[BRIDGE] Mode: SLOW (75.6V, 5A)\r\n");
             break;
         case CHARGER_MODE_NORMAL:
             current = 10.0f;
-            printf("[BRIDGE] Mode: NORMAL (10A)\r\n");
+            printf("[BRIDGE] Mode: NORMAL (75.6V, 10A)\r\n");
             break;
         case CHARGER_MODE_FAST:
             current = 20.0f;
-            printf("[BRIDGE] Mode: FAST (20A)\r\n");
+            printf("[BRIDGE] Mode: FAST (75.6V, 20A)\r\n");
             break;
         default:
             current = 10.0f;  /* 默认 NORMAL */
-            printf("[BRIDGE] Mode: UNKNOWN, using NORMAL (10A)\r\n");
+            printf("[BRIDGE] Mode: UNKNOWN, using NORMAL (75.6V, 10A)\r\n");
             break;
     }
 
     /* 1. 设置每个通道开机 */
     for (uint8_t i = 0; i < count; i++) {
         uint8_t addr = channels[i];
-        printf("[BRIDGE] Set Ch 0x%02X ON: %.1fV, %.1fA\r\n", addr, voltage, current);
+        int v_int = (int)(voltage * 10);
+        int c_int = (int)(current * 10);
+        printf("[BRIDGE] Set Ch 0x%02X ON: %d.%dV, %d.%dA\r\n", addr,
+               v_int / 10, v_int % 10, c_int / 10, c_int % 10);
         if (Charger_SetOutput(addr, voltage, current, CHARGER_STATE_ON) != 0) {
             printf("[BRIDGE] Failed to set Ch 0x%02X\r\n", addr);
             return -1;
@@ -50,8 +53,8 @@ static int bridge_power_on(const uint8_t *channels, uint8_t count, const uint8_t
     }
 
     /* 2. 设置功率优先级（只发一次） */
-    printf("[BRIDGE] Set priority: %d,%d,%d,%d,%d\r\n",
-           priority[0], priority[1], priority[2], priority[3], priority[4]);
+    printf("[BRIDGE] Set priority: %d,%d,%d,%d\r\n",
+           priority[0], priority[1], priority[2], priority[3]);
     if (Charger_SetPriority(priority) != 0) {
         printf("[BRIDGE] Failed to set priority\r\n");
         return -1;
@@ -78,7 +81,7 @@ static int bridge_power_off(const uint8_t *channels, uint8_t count)
  */
 static int bridge_query_module(void)
 {
-    // printf("[BRIDGE] Query module status\r\n");
+    printf("[BRIDGE] Query module status\r\n");
     return Charger_QueryModuleStatus();
 }
 
@@ -87,9 +90,10 @@ static int bridge_query_module(void)
  */
 static int bridge_query_channels(const uint8_t *channels, uint8_t count)
 {
-    // printf("[BRIDGE] Query %d channels\r\n", count);
+    printf("[BRIDGE] Query %d channels\r\n", count);
 
     for (uint8_t i = 0; i < count; i++) {
+        printf("[BRIDGE]   Query Ch 0x%02X\r\n", channels[i]);
         Charger_QueryChannelStatus(channels[i]);
     }
 
@@ -101,7 +105,10 @@ static int bridge_query_channels(const uint8_t *channels, uint8_t count)
  */
 static int bridge_set_ch(uint8_t addr, float voltage, float current, uint8_t on_off)
 {
-    printf("[BRIDGE] SET_CH: 0x%02X, %.1fV, %.1fA, state=%d\r\n", addr, voltage, current, on_off);
+    int v_int = (int)(voltage * 10);
+    int c_int = (int)(current * 10);
+    printf("[BRIDGE] SET_CH: 0x%02X, %d.%dV, %d.%dA, state=%d\r\n", addr,
+           v_int / 10, v_int % 10, c_int / 10, c_int % 10, on_off);
 
     /* 参数范围检查 */
     if (voltage < 45.0f || voltage > 90.0f) {
@@ -121,8 +128,13 @@ static int bridge_set_ch(uint8_t addr, float voltage, float current, uint8_t on_
  */
 static int bridge_set_power(const uint8_t *channels, float voltage, float current, uint8_t on_off)
 {
-    printf("[BRIDGE] SET_POWER: Ch[0x%02X,0x%02X], %.1fV, %.1fA, state=%d\r\n",
-           channels[0], channels[1], voltage, current, on_off);
+    int v_int = (int)(voltage * 10);
+    int c_int = (int)(current * 10);
+    printf("[BRIDGE] SET_POWER: Ch[0x%02X,0x%02X], %d.%dV, %d.%dA, state=%d\r\n",
+           channels[0], channels[1],
+           v_int / 10, v_int % 10,
+           c_int / 10, c_int % 10,
+           on_off);
 
     /* 参数范围检查 */
     if (voltage < 45.0f || voltage > 90.0f) {
@@ -179,7 +191,15 @@ static void bridge_get_state(app_mqtt_state_t *state)
 
     /* 获取各通道状态 */
     for (uint8_t i = 0; i < state->channel_count && i < 8; i++) {
-        uint8_t addr = 0x80 + i;  /* 默认地址 */
+        /* 使用请求的通道地址（ACK时）或默认地址（状态上报时） */
+        uint8_t addr;
+        if (state->requested_channel_count > 0) {
+            /* ACK响应：使用请求的通道地址 */
+            addr = state->requested_channels[i];
+        } else {
+            /* 状态上报：使用默认地址 0x80 + i */
+            addr = 0x80 + i;
+        }
         Charger_ChannelStatus ch_status;
 
         if (Charger_GetChannelStatus(addr, &ch_status) == 0) {
@@ -188,12 +208,59 @@ static void bridge_get_state(app_mqtt_state_t *state)
             snprintf(addr_str[i], sizeof(addr_str[i]), "%02X", addr);
             state->channels[i].addr = addr_str[i];
 
-            /* 转换状态 */
+            /* 转换状态 - 添加数据有效性检查 */
             state->channels[i].online = ch_status.online;
-            state->channels[i].vs = ch_status.voltage_set;
-            state->channels[i].is = ch_status.current_set;
-            state->channels[i].vo = ch_status.voltage_out;
-            state->channels[i].vo_real = ch_status.voltage_out;
+
+            /*
+             * vs 的来源根据场景区分：
+             * - ACK响应时（requested_channel_count > 0）：使用 voltage_out（来自0x0850广播的实际输出电压）
+             * - STATE上报时（requested_channel_count == 0）：使用 voltage_set（来自0x0880查询的命令电压）
+             */
+            /* 有效范围: 电压 0-90V, 电流 0-20A */
+            float voltage_source;
+            if (state->requested_channel_count > 0) {
+                /* ACK响应：使用0x0850广播的实际输出电压 */
+                voltage_source = ch_status.voltage_out;
+            } else {
+                /* STATE上报：使用0x0880查询的命令电压 */
+                voltage_source = ch_status.voltage_set;
+            }
+
+            if (voltage_source >= 0.0f && voltage_source <= 90.0f) {
+                state->channels[i].vs = voltage_source;
+            } else {
+                state->channels[i].vs = 0.0f;  /* 无效值归零 */
+            }
+
+            /*
+             * is 的来源根据场景区分：
+             * - ACK响应时（requested_channel_count > 0）：使用 current_out（来自0x0850广播的实际输出电流）
+             * - STATE上报时（requested_channel_count == 0）：使用 current_set（来自0x0880查询的命令电流）
+             */
+            float current_source;
+            if (state->requested_channel_count > 0) {
+                /* ACK响应：使用0x0850广播的实际输出电流 */
+                current_source = ch_status.current_out;
+            } else {
+                /* STATE上报：使用0x0880查询的命令电流 */
+                current_source = ch_status.current_set;
+            }
+
+            if (current_source >= 0.0f && current_source <= 20.0f) {
+                state->channels[i].is = current_source;
+            } else {
+                state->channels[i].is = 0.0f;  /* 无效值归零 */
+            }
+
+            /* 输出电压也需要过滤 */
+            if (ch_status.voltage_out >= 0.0f && ch_status.voltage_out <= 90.0f) {
+                state->channels[i].vo = ch_status.voltage_out;
+                state->channels[i].vo_real = ch_status.voltage_out;
+            } else {
+                state->channels[i].vo = 0.0f;
+                state->channels[i].vo_real = 0.0f;
+            }
+
             state->channels[i].io_real = ch_status.current_out;
             state->channels[i].power_limit = (uint16_t)(ch_status.power_limit * 10);
             state->channels[i].alarm = ch_status.fault;

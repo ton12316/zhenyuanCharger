@@ -35,6 +35,10 @@ static uint8_t s_channels[] = {0x80, 0x81};  /* 使用的通道地址 */
 static uint8_t s_channel_count = 2;          /* 通道数量 */
 static uint8_t s_priority[] = {1, 2, 3, 4, 5};  /* 默认优先级 */
 
+/* 当前命令请求的通道地址（用于ACK响应） */
+static uint8_t s_requested_channels[8] = {0x80, 0x81, 0x82, 0x83, 0x84, 0x85, 0x86, 0x87};
+static uint8_t s_requested_channel_count = 2;  /* 默认返回2个通道 */
+
 /*=========================================================
  内部函数声明
 =========================================================*/
@@ -357,6 +361,10 @@ static void handle_set_mode_cmd(cJSON *cmd_obj)
 
     int ret = -1;
 
+    /* 保存请求的通道地址（使用全局配置的通道） */
+    memcpy(s_requested_channels, s_channels, s_channel_count);
+    s_requested_channel_count = s_channel_count;
+
     if (strcmp(state_str, "on") == 0) {
         ret = do_power_on(mode);
         if (ret == 0) {
@@ -425,7 +433,11 @@ static void send_cmd_ack(const char *cmd, int success, const char *msg)
         memset(&state, 0, sizeof(state));
         state.frame_seq = s_frame_seq;
         state.valid = 1;
-        state.channel_count = s_channel_count;
+        state.channel_count = s_requested_channel_count;
+
+        /* 保存请求的通道地址到state中，供get_state使用 */
+        memcpy(state.requested_channels, s_requested_channels, s_requested_channel_count);
+        state.requested_channel_count = s_requested_channel_count;
 
         if (s_ctrl_iface && s_ctrl_iface->get_state) {
             s_ctrl_iface->get_state(&state);
@@ -556,6 +568,11 @@ static void handle_set_power_cmd(cJSON *cmd_obj)
         }
     }
 
+    /* 保存请求的通道地址，用于ACK响应 */
+    s_requested_channels[0] = channels[0];
+    s_requested_channels[1] = channels[1];
+    s_requested_channel_count = 2;
+
     /* 解析state */
     uint8_t on_off = (strcmp(state_str, "on") == 0) ? CHARGER_STATE_ON : CHARGER_STATE_OFF;
 
@@ -642,6 +659,10 @@ static void handle_set_ch_cmd(cJSON *cmd_obj)
     }
 
     /* ========== 命令处理 ========== */
+    /* 保存请求的通道地址，用于ACK响应 */
+    s_requested_channels[0] = addr;
+    s_requested_channel_count = 1;
+
     uint8_t on_off = (strcmp(state_str, "on") == 0) ? CHARGER_STATE_ON : CHARGER_STATE_OFF;
 
     printf("[APP_MQTT] SET_CH: 0x%02X, %d.%dV, %d.%dA, %s\r\n", addr,
